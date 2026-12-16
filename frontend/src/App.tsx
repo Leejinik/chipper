@@ -92,6 +92,7 @@ import {
   CancelChips,
   AutoUpdate,
   ApplyUpdate,
+  UpdateInstallSupported,
   GetPendingReleaseNotes,
   MarkReleaseNotesSeen,
   FrontendReady,
@@ -984,6 +985,13 @@ function PreviewBody(p: {
 // per process, even across React StrictMode double-mounts.
 let autoApplyFired = false;
 
+// If the app is still alive this long after "installing…" was shown, closing
+// was blocked (e.g. the "discard unsaved changes?" prompt; the installer waits
+// 30 s, then gives up without changing anything) — the backend allows another
+// try after the same 45 s.
+const INSTALL_STUCK_MS = 45_000;
+const INSTALL_STUCK_NOTE = "업데이트가 끝나지 않았어요. 다시 눌러 주세요";
+
 function App() {
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState<string>("");
@@ -1165,6 +1173,29 @@ function App() {
     info: updater.UpdateInfo | null; // non-null → clickable "update now" badge
     reason?: string; // why it was not auto-installed (tooltip)
   } | null>(null);
+  // Windows installs in-app ("update now"); Linux/macOS only open the release
+  // page ("download") and keep running.
+  const [canInstall, setCanInstall] = useState(false);
+  const installTimer = useRef<number | undefined>(undefined);
+  const updateLabel = (info: updater.UpdateInfo, can: boolean) =>
+    `⬆️ 새 버전 ${info.latestVersion ?? ""} — ${can ? "지금 업데이트" : "다운로드"}`;
+  // Sticky "installing…" note: the app closes in a moment. If it is still
+  // alive after INSTALL_STUCK_MS, closing was blocked and nothing was
+  // installed — bring the clickable badge back and say so.
+  const showInstalling = (info: updater.UpdateInfo) => {
+    setUpdateBadge({
+      text: `새 버전 ${info?.latestVersion ?? ""} 설치 중… 잠시 후 다시 켜집니다`,
+      info: null,
+    });
+    window.clearTimeout(installTimer.current);
+    installTimer.current = window.setTimeout(() => {
+      setUpdateBadge({
+        text: `⬆️ 새 버전 ${info?.latestVersion ?? ""} — ${INSTALL_STUCK_NOTE}`,
+        info,
+        reason: INSTALL_STUCK_NOTE,
+      });
+    }, INSTALL_STUCK_MS);
+  };
   const [releaseNotes, setReleaseNotes] = useState<{
     version: string;
     notes: string;
@@ -1492,16 +1523,16 @@ function App() {
       } catch {
         // ignore — notes are best-effort
       }
+      let can = false;
+      try { can = await UpdateInstallSupported(); } catch { /* keep false */ }
+      setCanInstall(can);
       try {
         const r = await AutoUpdate();
         if (r?.applying) {
-          setUpdateBadge({
-            text: `새 버전 ${r.info?.latestVersion ?? ""} 설치 중… 잠시 후 다시 켜집니다`,
-            info: null,
-          });
+          showInstalling(r.info);
         } else if (r?.info?.available) {
           setUpdateBadge({
-            text: `⬆️ 새 버전 ${r.info.latestVersion} — 지금 업데이트`,
+            text: updateLabel(r.info, can),
             info: r.info,
             reason: r.reason ?? "",
           });
@@ -4952,21 +4983,30 @@ function App() {
             className="update-pill"
             disabled={!updateBadge.info}
             title={
-              updateBadge.info
-                ? (updateBadge.reason ? updateBadge.reason + "\n" : "") +
-                  "누르면 새 버전을 내려받아 설치하고 다시 켭니다"
-                : updateBadge.text
+              !updateBadge.info
+                ? updateBadge.text
+                : canInstall
+                  ? (updateBadge.reason ? updateBadge.reason + "\n" : "") +
+                    "누르면 새 버전을 내려받아 설치하고 다시 켭니다"
+                  : "브라우저에서 릴리스 페이지를 열어 새 버전을 직접 내려받습니다"
             }
             onClick={() => {
               const info = updateBadge.info;
               if (!info) return;
-              setUpdateBadge({
-                text: `새 버전 ${info.latestVersion ?? ""} 설치 중… 잠시 후 다시 켜집니다`,
-                info: null,
-              });
+              if (!canInstall) {
+                // Linux/macOS: only opens the release page; the app keeps
+                // running, so put the badge back after a moment.
+                const back = { text: updateLabel(info, false), info, reason: updateBadge.reason };
+                setUpdateBadge({ text: `브라우저에서 다운로드 페이지를 엽니다… ${info.latestVersion ?? ""}`, info: null });
+                ApplyUpdate(info).catch(() => {});
+                window.setTimeout(() => setUpdateBadge(back), 3000);
+                return;
+              }
+              showInstalling(info);
               // Installs and closes the app; on failure the release page opens
               // and the error comes back here.
               ApplyUpdate(info).catch((e: unknown) => {
+                window.clearTimeout(installTimer.current);
                 setUpdateBadge({ text: `⚠️ ${String(e)}`, info, reason: String(e) });
               });
             }}

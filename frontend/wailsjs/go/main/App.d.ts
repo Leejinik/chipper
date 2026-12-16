@@ -118,4 +118,6 @@ export function TypeChips(arg1:Array<string>,arg2:string,arg3:number):Promise<ma
 
 export function UnregisterFileTypes(arg1:Array<string>):Promise<void>;
 
+export function UpdateInstallSupported():Promise<boolean>;
+
 export function ValidateFilterRules(arg1:Array<linefilter.Rule>):Promise<Array<linefilter.RuleIssue>>;

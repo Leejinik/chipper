@@ -230,6 +230,10 @@ export function UnregisterFileTypes(arg1) {
   return window['go']['main']['App']['UnregisterFileTypes'](arg1);
 }
 
+export function UpdateInstallSupported() {
+  return window['go']['main']['App']['UpdateInstallSupported']();
+}
+
 export function ValidateFilterRules(arg1) {
   return window['go']['main']['App']['ValidateFilterRules'](arg1);
 }
