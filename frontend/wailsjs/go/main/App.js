@@ -38,6 +38,10 @@ export function CloseWithSession(arg1) {
   return window['go']['main']['App']['CloseWithSession'](arg1);
 }
 
+export function CollectWindowGarbage() {
+  return window['go']['main']['App']['CollectWindowGarbage']();
+}
+
 export function EditOpenBegin(arg1, arg2) {
   return window['go']['main']['App']['EditOpenBegin'](arg1, arg2);
 }
@@ -110,6 +114,10 @@ export function HoldClose() {
   return window['go']['main']['App']['HoldClose']();
 }
 
+export function HostGCReady() {
+  return window['go']['main']['App']['HostGCReady']();
+}
+
 export function ImportTagsDialog() {
   return window['go']['main']['App']['ImportTagsDialog']();
 }
@@ -132,18 +140,6 @@ export function LoadTags() {
 
 export function MarkReleaseNotesSeen() {
   return window['go']['main']['App']['MarkReleaseNotesSeen']();
-}
-
-export function HostGCReady() {
-  return window['go']['main']['App']['HostGCReady']();
-}
-
-export function CollectWindowGarbage() {
-  return window['go']['main']['App']['CollectWindowGarbage']();
-}
-
-export function SniffBinary(arg1) {
-  return window['go']['main']['App']['SniffBinary'](arg1);
 }
 
 export function MemInfo() {
@@ -214,8 +210,8 @@ export function SessionBackups() {
   return window['go']['main']['App']['SessionBackups']();
 }
 
-export function ShowUpdateModeNoticeOnce() {
-  return window['go']['main']['App']['ShowUpdateModeNoticeOnce']();
+export function SniffBinary(arg1) {
+  return window['go']['main']['App']['SniffBinary'](arg1);
 }
 
 export function StatFile(arg1) {

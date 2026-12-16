@@ -94,7 +94,6 @@ import {
   ApplyUpdate,
   GetPendingReleaseNotes,
   MarkReleaseNotesSeen,
-  ShowUpdateModeNoticeOnce,
   FrontendReady,
   FileAssociationSupported,
   GetPlatform,
@@ -1158,11 +1157,13 @@ function App() {
 
   // --- auto-update UI state -------------------------------------------------
   // updateBadge is the small pill shown right of the brand. When a newer build
-  // exists it's a persistent "download" button that calls ApplyUpdate(info) on
-  // click — which opens the release page in the browser (no self-replace).
+  // could not be installed at startup it's a persistent "update now" button
+  // that calls ApplyUpdate(info) on click (install + restart; if that fails the
+  // release page opens). While an install runs it's a plain "installing…" note.
   const [updateBadge, setUpdateBadge] = useState<{
     text: string;
-    info: updater.UpdateInfo | null; // non-null → clickable download badge
+    info: updater.UpdateInfo | null; // non-null → clickable "update now" badge
+    reason?: string; // why it was not auto-installed (tooltip)
   } | null>(null);
   const [releaseNotes, setReleaseNotes] = useState<{
     version: string;
@@ -1470,18 +1471,16 @@ function App() {
   }, []);
 
   // --- auto-update (mount-once) ---------------------------------------------
-  // Notify-only. Pop any release notes stashed by a previous version, then check
-  // for a newer build; if one exists, leave a persistent manual-download pill
-  // next to the brand. We never self-replace the running exe — corporate EDR
-  // quarantines self-updating binaries.
+  // Pop any release notes stashed by a previous version, then run the startup
+  // update: if a newer build exists the backend downloads it, verifies it and
+  // hands off to the new exe (applying → this app closes in a moment, through
+  // the normal close path so the session is kept). If it could not
+  // auto-install, leave a persistent "update now" pill next to the brand
+  // (blocked, reason in the tooltip).
   useEffect(() => {
     if (autoApplyFired) return;
     autoApplyFired = true;
     (async () => {
-      // One-time notice: auto-update changed to notify-only due to the corporate
-      // EDR policy. Fire-and-forget (native dialog, self-guarded to show once,
-      // and a no-op off Windows where the policy never applied).
-      ShowUpdateModeNoticeOnce().catch(() => {});
       // Learn the platform here rather than in openAssoc: the toolbar's chips
       // auto-typing button is gated on it and renders long before that modal.
       try { setPlatform(await GetPlatform()); } catch { /* keep the default */ }
@@ -1495,10 +1494,16 @@ function App() {
       }
       try {
         const r = await AutoUpdate();
-        if (r?.info?.available) {
+        if (r?.applying) {
           setUpdateBadge({
-            text: `⬆️ 새 버전 ${r.info.latestVersion} — 다운로드`,
+            text: `새 버전 ${r.info?.latestVersion ?? ""} 설치 중… 잠시 후 다시 켜집니다`,
+            info: null,
+          });
+        } else if (r?.info?.available) {
+          setUpdateBadge({
+            text: `⬆️ 새 버전 ${r.info.latestVersion} — 지금 업데이트`,
             info: r.info,
+            reason: r.reason ?? "",
           });
         }
       } catch {
@@ -4948,13 +4953,22 @@ function App() {
             disabled={!updateBadge.info}
             title={
               updateBadge.info
-                ? "브라우저에서 릴리스 페이지를 열어 새 버전을 직접 내려받습니다 (자동 교체 안 함)"
-                : ""
+                ? (updateBadge.reason ? updateBadge.reason + "\n" : "") +
+                  "누르면 새 버전을 내려받아 설치하고 다시 켭니다"
+                : updateBadge.text
             }
             onClick={() => {
-              if (updateBadge.info) {
-                ApplyUpdate(updateBadge.info).catch(() => {});
-              }
+              const info = updateBadge.info;
+              if (!info) return;
+              setUpdateBadge({
+                text: `새 버전 ${info.latestVersion ?? ""} 설치 중… 잠시 후 다시 켜집니다`,
+                info: null,
+              });
+              // Installs and closes the app; on failure the release page opens
+              // and the error comes back here.
+              ApplyUpdate(info).catch((e: unknown) => {
+                setUpdateBadge({ text: `⚠️ ${String(e)}`, info, reason: String(e) });
+              });
             }}
             style={{
               marginLeft: 8,
@@ -4967,6 +4981,9 @@ function App() {
               color: "#9db8ff",
               cursor: updateBadge.info ? "pointer" : "default",
               whiteSpace: "nowrap",
+              maxWidth: 520,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
             }}
           >
             {updateBadge.text}

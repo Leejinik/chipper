@@ -63,8 +63,9 @@ type App struct {
 
 	// version is set from main() after NewApp(); the updater is built on startup
 	// once we know the value.
-	version string
-	updater *updater.Updater
+	version    string
+	updater    *updater.Updater
+	installing atomic.Bool // single-flight guard for installUpdate
 }
 
 // NewApp creates a new App application struct.
@@ -81,7 +82,9 @@ func (a *App) startup(ctx context.Context) {
 	// A file passed on the command line (Windows file-association launch:
 	// `chipper.exe "C:\path\file.md"`) is buffered here and flushed once the
 	// frontend calls FrontendReady. macOS delivers via Mac.OnFileOpen instead.
-	a.deliverOpenPaths(existingFiles(os.Args[1:]))
+	// The updater's own flags (--updated / --skip-update after an install) are
+	// never files.
+	a.deliverOpenPaths(existingFiles(updater.NonUpdaterArgs()))
 	// If the user previously associated file types and later moved the portable
 	// exe, repoint the registered "open" command at the current path. No-op on
 	// non-Windows and when nothing was ever registered.
@@ -105,8 +108,9 @@ func (a *App) startup(ctx context.Context) {
 			}
 		}
 	}
-	// Auto-updater: build against GitHub Releases, then sweep any leftover files
-	// a previous in-place swap may have left next to the binary.
+	// Auto-updater: build against GitHub Releases, then sweep any leftovers of a
+	// previous update (a half-copied <exe>.new next to the binary, the %TEMP%
+	// staging folder).
 	a.updater = updater.New(updater.Config{
 		Owner:          "Leejinik",
 		Repo:           "chipper",
@@ -237,6 +241,27 @@ func existingFiles(args []string) []string {
 	return out
 }
 
+// withoutUpdaterArgs drops the updater's handoff flags (and the values of the
+// flags that take one) from a forwarded argv. updater.NonUpdaterArgs does the
+// same for this process's own os.Args; this one is for the args a second
+// instance forwards — e.g. an old exe restarted with --skip-update after a
+// failed install while this instance is still running.
+func withoutUpdaterArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == updater.FlagInstall, a == updater.FlagWaitPID, a == updater.FlagExpect,
+			a == updater.FlagReadyFile, a == updater.FlagConfigDir:
+			i++ // skip its value too
+		case a == updater.FlagSkipUpdate, a == updater.FlagUpdated, strings.HasPrefix(a, "--install-"):
+			// drop
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // deliverOpenPaths hands file paths to the frontend. If the frontend has not
 // subscribed yet (cold start, before React mounts its EventsOn listener) the
 // paths are buffered and later drained by FrontendReady — Wails events have no
@@ -272,8 +297,9 @@ func (a *App) FrontendReady() []string {
 // chipper process is started while one is already running — typically the user
 // double-clicked another associated file. data.Args is that process's
 // os.Args[1:]. We raise the existing window and open the file(s) as tabs.
+// Updater flags in it are dropped first, so they are never opened as files.
 func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
-	paths := existingFiles(data.Args)
+	paths := existingFiles(withoutUpdaterArgs(data.Args))
 	if len(paths) == 0 {
 		return
 	}
@@ -1592,24 +1618,62 @@ func (a *App) CheckForUpdate() (updater.UpdateInfo, error) {
 	return a.updater.Check(a.ctx)
 }
 
-// ApplyUpdate no longer self-replaces the running binary. It opens the GitHub
-// release page for the new version in the default browser so the user can
-// download the new exe and drop it in manually.
-//
-// Why: rewriting our own on-disk image and relaunching it is a textbook malware
-// heuristic. In the field an endpoint-security agent (EDR) quarantined and
-// path-locked the swapped-in exe AND the renamed-aside original, leaving no
-// runnable binary and no working rollback. A manual download to a fresh path
-// sidesteps the whole self-modification trip.
+// ApplyUpdate is the manual "update now" button. It installs the new version
+// the same way the startup path does (download to %TEMP%, verify, hand off to
+// the new exe, quit). If the in-app install cannot start, it falls back to
+// opening the release page in the browser and returns the reason.
 func (a *App) ApplyUpdate(info updater.UpdateInfo) error {
 	if a.updater == nil {
 		return errors.New("updater not initialised")
 	}
+	if updater.InstallSupported() {
+		err := a.installUpdate(info)
+		if err == nil {
+			return nil
+		}
+		a.openReleasePage(info)
+		return fmt.Errorf("자동 설치 실패, 다운로드 페이지를 엽니다: %w", err)
+	}
+	a.openReleasePage(info)
+	return nil
+}
+
+func (a *App) openReleasePage(info updater.UpdateInfo) {
 	url := "https://github.com/Leejinik/chipper/releases/latest"
 	if info.LatestVersion != "" {
 		url = fmt.Sprintf("https://github.com/Leejinik/chipper/releases/tag/%s", info.LatestVersion)
 	}
 	wruntime.BrowserOpenURL(a.ctx, url)
+}
+
+// installUpdate stages and verifies the new exe, starts it in install mode,
+// and quits this app once the installer confirms it is alive. Single-flight:
+// a second call while one is running returns an error.
+//
+// The quit goes through the normal close path (beforeClose → the frontend
+// flushes the session → CloseWithSession), so open tabs are kept exactly as on
+// a regular window close.
+func (a *App) installUpdate(info updater.UpdateInfo) error {
+	if !a.installing.CompareAndSwap(false, true) {
+		return errors.New("이미 업데이트를 설치하는 중입니다")
+	}
+	a.updater.Logf("install %s → %s: download %s", a.version, info.LatestVersion, info.DownloadURL)
+	staged, err := a.updater.Stage(a.ctx, info)
+	if err != nil {
+		a.installing.Store(false)
+		a.updater.Logf("install aborted (download/verify): %v", err)
+		return err
+	}
+	if err := a.updater.Launch(staged, info); err != nil {
+		a.installing.Store(false)
+		a.updater.Logf("install aborted (launch): %v", err)
+		return err
+	}
+	a.updater.Logf("installer is running; quitting %s", a.version)
+	go func() {
+		time.Sleep(1500 * time.Millisecond) // let the frontend show "installing…"
+		wruntime.Quit(a.ctx)
+	}()
 	return nil
 }
 
@@ -1635,50 +1699,40 @@ func (a *App) MarkReleaseNotesSeen() error {
 	return a.updater.ClearPendingNotes()
 }
 
-// AutoUpdate is the startup update check. It is NOTIFY-ONLY: it asks GitHub for
-// a newer build and, if one exists, reports it (Blocked=true) so the frontend
-// shows a manual "download" pill. It never self-replaces or quits — see
-// ApplyUpdate for why self-replacement was removed (사내 EDR가 자기교체식
-// 자동 업데이트를 악성으로 판정·격리하여 실행 파일이 사라지는 문제).
+// AutoUpdate is the startup update check. If a newer release exists it installs
+// it (Applying=true, the app quits shortly and the new version starts). It
+// falls back to the manual badge (Blocked=true) when installing is not
+// supported, when this run follows a failed install (--skip-update), when the
+// same target already failed maxAutoTries times, or when staging fails.
 func (a *App) AutoUpdate() updater.AutoUpdateResult {
 	if a.updater == nil {
 		return updater.AutoUpdateResult{}
 	}
+	if updater.StartedByUpdate() {
+		a.updater.Logf("started by update as %s", a.version)
+	}
 	info, err := a.updater.Check(a.ctx)
-	if err != nil || !info.Available {
+	if err != nil {
+		a.updater.Logf("check failed: %v", err)
 		return updater.AutoUpdateResult{Info: info}
 	}
-	// Available → surface the manual-download pill (Blocked repurposed as
-	// "notify, do not auto-apply"). 자기교체·Quit는 제거됨.
-	return updater.AutoUpdateResult{Blocked: true, Info: info}
-}
-
-// ShowUpdateModeNoticeOnce shows a one-time native notice explaining that the
-// in-app auto-update switched from silent self-replacement to "notify + manual
-// download", because the corporate EDR security policy quarantines self-
-// replacing executables (in the field it left the app with no runnable binary).
-// It fires at most once per install, guarded by a marker file in the config dir.
-func (a *App) ShowUpdateModeNoticeOnce() {
-	// Windows-only: the notice explains why the self-replacing updater was
-	// dropped, and the corporate EDR product it refers to only runs on Windows.
-	// Other platforms never had a self-replacing updater in the first place (see
-	// internal/updater/apply_other.go), so there is nothing to explain.
-	if runtime.GOOS != "windows" {
-		return
+	if !info.Available {
+		return updater.AutoUpdateResult{Info: info}
 	}
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".chipper")
-	marker := filepath.Join(dir, "update-mode-notice.seen")
-	if _, err := os.Stat(marker); err == nil {
-		return // already shown on this install
+	block := func(reason string) updater.AutoUpdateResult {
+		a.updater.Logf("auto-update %s → %s not applied: %s", a.version, info.LatestVersion, reason)
+		return updater.AutoUpdateResult{Blocked: true, Reason: reason, Info: info}
 	}
-	_, _ = wruntime.MessageDialog(a.ctx, wruntime.MessageDialogOptions{
-		Type:  wruntime.InfoDialog,
-		Title: "자동 업데이트 방식 변경 안내",
-		Message: "사내 EDR 보안 정책이 자기교체식 자동 업데이트를 차단하여, 앞으로는 새 버전이 " +
-			"나오면 자동 설치 대신 ‘알림 + 수동 다운로드’ 방식으로 동작합니다.\n\n" +
-			"새 버전이 있으면 화면에 다운로드 안내가 표시되고, 클릭하면 릴리스 페이지가 브라우저로 열립니다.",
-	})
-	_ = os.MkdirAll(dir, 0755)
-	_ = os.WriteFile(marker, []byte("seen"), 0644)
+	switch {
+	case !updater.InstallSupported():
+		return block("이 OS에서는 자동 설치를 지원하지 않습니다")
+	case updater.SkipUpdateRequested():
+		return block("직전 설치가 실패해 이번 실행에서는 자동 설치를 건너뜁니다")
+	case !a.updater.ShouldAutoApply(info):
+		return block("이 버전 자동 설치가 여러 번 실패해 멈췄습니다")
+	}
+	if err := a.installUpdate(info); err != nil {
+		return block(err.Error())
+	}
+	return updater.AutoUpdateResult{Applying: true, Info: info}
 }

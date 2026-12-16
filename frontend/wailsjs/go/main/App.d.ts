@@ -22,6 +22,8 @@ export function CheckForUpdate():Promise<updater.UpdateInfo>;
 
 export function CloseWithSession(arg1:string):Promise<void>;
 
+export function CollectWindowGarbage():Promise<string>;
+
 export function EditOpenBegin(arg1:string,arg2:string):Promise<main.EditOpen>;
 
 export function EditOpenChunk(arg1:string,arg2:number):Promise<string>;
@@ -58,6 +60,8 @@ export function GetPlatform():Promise<string>;
 
 export function HoldClose():Promise<void>;
 
+export function HostGCReady():Promise<boolean>;
+
 export function ImportTagsDialog():Promise<Array<main.TagsImportFile>>;
 
 export function ImportTagsFiles(arg1:Array<string>):Promise<Array<main.TagsImportFile>>;
@@ -69,12 +73,6 @@ export function LoadSession():Promise<main.SessionLoad>;
 export function LoadTags():Promise<main.TagsLoad>;
 
 export function MarkReleaseNotesSeen():Promise<void>;
-
-export function HostGCReady():Promise<boolean>;
-
-export function CollectWindowGarbage():Promise<string>;
-
-export function SniffBinary(arg1:string):Promise<boolean>;
 
 export function MemInfo():Promise<main.MemInfo>;
 
@@ -110,7 +108,7 @@ export function ScanBundle(arg1:string):Promise<main.Bundle>;
 
 export function SessionBackups():Promise<Array<main.SessionBackup>>;
 
-export function ShowUpdateModeNoticeOnce():Promise<void>;
+export function SniffBinary(arg1:string):Promise<boolean>;
 
 export function StatFile(arg1:string):Promise<main.FileStat>;
 
