@@ -1188,13 +1188,19 @@ function App() {
       info: null,
     });
     window.clearTimeout(installTimer.current);
-    installTimer.current = window.setTimeout(() => {
+    const giveUp = () => {
+      window.clearTimeout(installTimer.current);
+      offCancelled();
       setUpdateBadge({
         text: `⬆️ 새 버전 ${info?.latestVersion ?? ""} — ${INSTALL_STUCK_NOTE}`,
         info,
         reason: INSTALL_STUCK_NOTE,
       });
-    }, INSTALL_STUCK_MS);
+    };
+    // The backend stays open (and emits this) when the installer died before
+    // this app quit; otherwise the timer covers a quit that was blocked.
+    const offCancelled = EventsOn("update:cancelled", giveUp);
+    installTimer.current = window.setTimeout(giveUp, INSTALL_STUCK_MS);
   };
   const [releaseNotes, setReleaseNotes] = useState<{
     version: string;
